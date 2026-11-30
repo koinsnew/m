@@ -680,6 +680,8 @@
     .sheet-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid #F1F5F9; }
     .sheet-section:first-child { margin-top: 0; padding-top: 0; border-top: none; }
     .sheet-section h3 { font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 4px; }
+    .reset-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .reset-row .btn-reset { flex: 1 1 100%; justify-content: center; color: #B91C1C; border-color: #FCA5A5; min-height: 44px; }
     .login-error { min-height: 20px; margin: 10px 0 0; color: #FCA5A5; font-size: 13.5px; font-weight: 700; }
 
     /* 카드 내부 대비·크기 보정 */
@@ -3576,7 +3578,7 @@
             <p class="sheet-hint">가족과 함께 쓰면 부부·가족이 같은 가계부에 기록하고, 서로의 고정지출도 함께 볼 수 있어요. 지금까지 쓴 기록은 그대로 이어져요.</p>
             <button class="mode-make" style="margin-top:10px" onclick="switchToFamily()"><i class="fas fa-people-roof"></i> 가족과 함께 쓰기로 바꾸기</button>
           </div>
-          ${adminSec}${autoSection()}${account}`;
+          ${adminSec}${autoSection()}${resetSection()}${account}`;
       } else if (!group) {
         b.innerHTML = `
           ${reason === 'entry' ? '<p class="sheet-hint" style="margin:0 0 14px; padding:12px; border-radius:12px; background:#FFFCF0; border:1px solid #E9D48A; color:#374151">기록하려면 가족 가계부를 만들거나 참여해 주세요. 혼자 쓰실 거면 아래 <b>혼자 쓰기로 바꾸기</b>를 누르세요.</p>' : ''}
@@ -3598,7 +3600,7 @@
           <div class="sheet-section">
             <div class="sheet-row"><button class="btn-ghost" onclick="switchToSolo()"><i class="fas fa-user"></i> 혼자 쓰기로 바꾸기</button></div>
           </div>
-          ${adminSec}${autoSection()}${account}`;
+          ${adminSec}${autoSection()}${resetSection()}${account}`;
       } else {
         b.innerHTML = `
           <div class="sheet-section">
@@ -3623,10 +3625,57 @@
             </div>
             <div class="sheet-row" style="margin-top:12px"><button class="btn-ghost" onclick="switchToSolo()"><i class="fas fa-user"></i> 혼자 쓰기로 바꾸기</button></div>
           </div>` : ''}
-          ${adminSec}${autoSection()}${account}`;
+          ${adminSec}${autoSection()}${resetSection()}${account}`;
       }
       hideIcons(b);
       if (me && me.admin) adminLoad();
+    }
+    /* ===== 초기화: 고정지출 / 이번 달 지출 기록 (따로따로) ===== */
+    function resetSection() {
+      if (!me) return '';
+      return `
+        <div class="sheet-section reset-sec">
+          <h3>초기화</h3>
+          <p class="sheet-hint" style="margin-top:2px">내가 입력한 것만 지워져요. 가족이 입력한 것은 그대로예요. 지운 직후에는 '되돌리기'로 살릴 수 있어요.</p>
+          <div class="reset-row">
+            <button type="button" class="btn-ghost btn-reset" onclick="resetFixed()"><i class="fas fa-wallet"></i> 고정지출 초기화</button>
+            <button type="button" class="btn-ghost btn-reset" onclick="resetMonthEntries()"><i class="fas fa-receipt"></i> ${Number(viewYm.split('-')[1])}월 지출 기록 초기화</button>
+          </div>
+        </div>`;
+    }
+    function resetFixed() {
+      askConfirm({ title: '고정지출을 모두 지울까요?', msg: '카드·대출·현금 고정지출 항목이 모두 지워져요. 지출 기록은 그대로예요.', ok: '고정지출 지우기' }).then(ok => {
+        if (!ok) return;
+        if (isEditMode) { if (editSnapshot) { try { appData = JSON.parse(editSnapshot); } catch (e) {} } editSnapshot = null; isEditMode = false; }
+        const keep = JSON.stringify(appData);
+        const putBack = () => { try { appData = JSON.parse(keep); } catch (e) {} renderAll(); };
+        initEmptyData(); renderAll(); closeSheet('familySheet');
+        saveData(false, true).then(done => {
+          if (done !== true) { putBack(); showToast('초기화하지 못했어요 · 다시 시도해 주세요', true); return; }
+          showToast('고정지출을 초기화했어요', false, { duration: 8000, actionLabel: '되돌리기', action: () => { putBack(); saveData(); } });
+        });
+      });
+    }
+    function resetMonthEntries() {
+      if (!me) return;
+      const ym = viewYm, mine = entries.filter(e => e.owner === me.username && e.type === 'expense');
+      if (!mine.length) { showToast(ymLabel(ym) + '에 내가 쓴 지출 기록이 없어요'); return; }
+      askConfirm({ title: `${ymLabel(ym)} 지출 기록 ${mine.length}건을 지울까요?`, msg: '내가 기록한 지출(자동 기록 포함)이 모두 지워져요. 수입 기록, 가족이 쓴 기록, 고정지출은 그대로예요.', ok: mine.length + '건 지우기' }).then(ok => {
+        if (!ok) return;
+        closeSheet('familySheet');
+        entries = entries.filter(e => mine.indexOf(e) < 0); renderHousehold();
+        writesInFlight++;
+        apiCall('entryClearMonth', { ym: ym, type: 'expense' }).then(res => {
+          writesInFlight--;
+          if (!res || !res.success) { showToast((res && res.message) || '초기화하지 못했어요', true); syncNow({ force: true }); return; }
+          syncNow({ force: true });
+          const ids = res.ids || [];
+          showToast(`지출 기록 ${ids.length}건을 지웠어요`, false, { duration: 8000, actionLabel: '되돌리기', action: () => {
+            apiCall('entryRestoreMany', { ids: ids }).then(r => { if (!r || !r.success) showToast('되돌리기에 실패했어요', true); syncNow({ force: true }); })
+              .catch(() => { showToast('되돌리기 실패 · 네트워크 오류', true); syncNow({ force: true }); });
+          } });
+        }).catch(() => { writesInFlight--; showToast('초기화 실패 · 인터넷 연결을 확인하세요', true); syncNow({ force: true }); });
+      });
     }
     /* ===== 사용 방식: 혼자 쓰기 / 가족과 함께 ===== */
     function checkModeScreen() {
