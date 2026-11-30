@@ -119,6 +119,8 @@ function handleApi(action, body) {
     case 'ocrEntries':    return ocrEntries(user, body);
     case 'entryDelete':   return withLock(function () { return entrySetDeleted(user, body.id, 1); });
     case 'entryRestore':  return withLock(function () { return entrySetDeleted(user, body.id, 0); });
+    case 'entryClearMonth':  return withLock(function () { return entryClearMonth(user, body.ym, body.type); });
+    case 'entryRestoreMany': return withLock(function () { return entryRestoreMany(user, body.ids); });
     case 'cardBenefit':   return getCardBenefit(body.query);
     case 'kakaoLink':     return kakaoLink(user, body);
     case 'adminList':     return adminList(user);
@@ -563,6 +565,47 @@ function entrySetDeleted(user, id, flag) {
   sh.getRange(f.row, 11, 1, 2).setValues([[Date.now(), flag]]);
   bumpGroupMembersRev(me.groupId);
   return { success: true };
+}
+
+// 한 달치 '내가 쓴' 기록을 한꺼번에 지움(삭제 표시만 — 되돌리기 가능). 가족이 쓴 기록은 건드리지 않음
+function entryClearMonth(user, ym, type) {
+  ym = String(ym || '');
+  if (!/^\d{4}-\d{2}$/.test(ym)) return { success: false, message: '달을 알 수 없습니다.' };
+  const me = getUserInfo(user);
+  if (!me || !me.groupId) return { success: false, message: '가족 그룹이 필요합니다.' };
+  const sh = getSS().getSheetByName('Entries');
+  if (!sh || sh.getLastRow() < 2) return { success: true, ids: [] };
+  const data = sh.getDataRange().getValues();
+  const flags = sh.getRange(2, 11, data.length - 1, 2).getValues();   // updatedAt, deleted
+  const now = Date.now(), ids = [];
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    if (String(r[1]) !== me.groupId || String(r[2]) !== user || Number(r[11]) === 1) continue;
+    if (toDateStr(r[5]).slice(0, 7) !== ym) continue;
+    if ((type === 'expense' || type === 'income') && String(r[4]) !== type) continue;   // 지출만 지울 때 수입은 남김
+    flags[i - 1] = [now, 1]; ids.push(String(r[0]));
+  }
+  if (ids.length) { sh.getRange(2, 11, flags.length, 2).setValues(flags); bumpGroupMembersRev(me.groupId); }
+  return { success: true, ids: ids };
+}
+
+function entryRestoreMany(user, ids) {
+  if (!Array.isArray(ids) || !ids.length) return { success: true, restored: 0 };
+  const want = {}; ids.slice(0, 2000).forEach(function (x) { want[String(x)] = 1; });
+  const me = getUserInfo(user);
+  if (!me || !me.groupId) return { success: false, message: '가족 그룹이 필요합니다.' };
+  const sh = getSS().getSheetByName('Entries');
+  if (!sh || sh.getLastRow() < 2) return { success: true, restored: 0 };
+  const data = sh.getDataRange().getValues();
+  const flags = sh.getRange(2, 11, data.length - 1, 2).getValues();
+  const now = Date.now(); let n = 0;
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    if (!want[String(r[0])] || String(r[1]) !== me.groupId || String(r[2]) !== user) continue;
+    flags[i - 1] = [now, 0]; n++;
+  }
+  if (n) { sh.getRange(2, 11, flags.length, 2).setValues(flags); bumpGroupMembersRev(me.groupId); }
+  return { success: true, restored: n };
 }
 
 function rowToEntry(r) {
